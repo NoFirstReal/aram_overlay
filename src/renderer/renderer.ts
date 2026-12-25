@@ -1,11 +1,17 @@
-import type { Analysis, ChampForm, NumericTrait, Plan, Settings, TeamState, UpdatePayload, Weights } from '../shared/types';
+import type { Analysis, ChampForm, MayhemPayload, NumericTrait, Plan, ScoredAugment, Settings, TeamState, UpdatePayload, Weights } from '../shared/types';
 import { PROFILES, traitLabel, WEIGHT_LABELS } from '../shared/scoring';
-import type { Api } from '../preload';
+import type { Api, AugmentSearchHit } from '../preload';
 
 declare global { interface Window { api: Api } }
 const api = window.api;
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
+
+// dim broken icons (e.g. an icon URL that stopped resolving) without inline handlers, which the CSP forbids
+document.addEventListener('error', e => {
+  const t = e.target as HTMLElement;
+  if (t.tagName === 'IMG') t.style.opacity = '0.15';
+}, true);
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 
 const BAR_TRAITS: NumericTrait[] = ['cc', 'engage', 'frontline', 'poke', 'dps', 'burst', 'sustain', 'waveclear', 'aoeDmg'];
@@ -46,11 +52,13 @@ function render(p: UpdatePayload) {
   last = p;
   const { state, analysis, settings, icons } = p;
   frozen = p.frozen;
+  augmentScreen = p.augmentScreen ?? null;
   const status = $('#status');
   status.textContent = p.calibrating ? 'Calibrating badges: drag the markers on the client, then Save' : p.lcuStatus;
   status.classList.toggle('ok', p.lcuStatus.startsWith('Connected'));
 
   renderInfo(state, settings, p.demo, analysis);
+  renderMayhem(p.mayhem);
   renderTeam(state, analysis, icons);
   renderPicks(state, analysis, icons);
   renderForm(state, analysis, icons);
@@ -197,6 +205,176 @@ function renderPlan(plan: Plan, i: number, state: TeamState, analysis: Analysis,
   </div>`;
 }
 
+// ---------------- mayhem card ----------------
+let lastMayhem: MayhemPayload | null = null;
+let augmentScreen: UpdatePayload['augmentScreen'] = null;
+const augNameToId = new Map<string, number>();  // lowercased name -> id, filled from search results
+const rememberHit = (h: AugmentSearchHit) => { augNameToId.set(h.name.toLowerCase().trim(), h.id); };
+const lookupHit = (text: string): number | undefined => augNameToId.get(text.toLowerCase().trim());
+
+function fmtTime(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+function fmtGold(g: number): string { return g >= 1000 ? `${(g / 1000).toFixed(1)}k` : String(Math.floor(g)); }
+
+function mayhemStrip(m: MayhemPayload): string {
+  const ahead = m.ahead ? '<span class="chip good-chip">Ahead</span>' : m.behind ? '<span class="chip warn-chip">Behind</span>' : '';
+  return `<span class="livechip">⏱ ${fmtTime(m.gameTimeSec)}</span><span class="livechip">Lv ${m.myLevel || '—'}</span><span class="livechip">${fmtGold(m.myGold)} g</span><span class="livechip">${m.myKDA.kills}/${m.myKDA.deaths}/${m.myKDA.assists} KDA</span><span class="livechip">Kills ${m.myTeamKills}:${m.enemyTeamKills}</span>${ahead}`;
+}
+
+/** Shared-art disclosure must never be clipped away by other reasons. */
+function showReasons(o: ScoredAugment): string {
+  const art = o.reasons.find(r => r.startsWith('card art is shared'));
+  const rest = o.reasons.filter(r => r !== art);
+  return [...(art ? [art] : []), ...rest].slice(0, 2).join(' · ');
+}
+
+function augRow(o: ScoredAugment, rankLabel: string | number, best = false): string {
+  return `<div class="augrow ${best ? 'best' : ''}">
+    <span class="ranknum">${rankLabel}</span>
+    <img src="${esc(o.icon)}" alt="" loading="lazy" />
+    <div class="body">
+      <div class="title"><b>${esc(o.name)}</b><span class="rar rk-${o.rarity}">${o.rarity}</span>${o.aram ? '<span class="modemini" title="Mayhem-exclusive augment">HAOS</span>' : ''}</div>
+      <div class="reasons">${esc(showReasons(o))}</div>
+    </div>
+    <div class="scorebar" title="${o.score}/99"><div style="width:${o.score}%"></div><span>${o.score}</span></div>
+  </div>`;
+}
+
+function renderMayhem(m: MayhemPayload | null) {
+  const el = $('#mayhem');
+  if (!m || !m.active) { el.hidden = true; sectionKeys['mayhem'] = ''; lastMayhem = null; return; }
+  el.hidden = false;
+  lastMayhem = m;
+  const key = JSON.stringify([
+    m.inGame, m.isMayhem, m.gameMode,
+    m.picked.map(p => [p.id, p.score]), m.offerIds,
+    m.ranked.map(r => [r.id, r.score]),
+    m.ahead, m.behind, m.milestones.map(x => x.reached), m.nextMilestone,
+    m.build.map(l => l.title), m.counters.map(l => l.title), m.note ?? '',
+    augmentScreen?.status ?? 'hidden',
+  ]);
+  setSection('mayhem', key, () => {
+    const screenBroken = !augmentScreen || augmentScreen.status === 'unavailable' || augmentScreen.status === 'off';
+    const modeChip = m.isMayhem ? '<span class="modechip">ARAM · HAOS</span>' : '<span class="modechip plain">ARAM</span>';
+    const strip = mayhemStrip(m);
+    const milestones = MILESTONE_LEVELS.map(l => `<span class="ms ${m.myLevel >= l ? 'on' : ''}">Lv ${l}</span>`).join('<span class="ms-sep">·</span>');
+    const nextMs = m.nextMilestone ? `<span class="muted">next augment at <b>Lv ${m.nextMilestone}</b></span>` : '<span class="muted">all augment picks done</span>';
+    const note = m.note ? `<div class="mayhem-note">${esc(m.note)}</div>` : '';
+    let screenChip: string;
+    switch (augmentScreen?.status) {
+      case 'ok': screenChip = `<span class="screentag ok" title="Augment offers and picks are read from the game screen automatically">screen ✓ auto</span>`; break;
+      case 'scanning': screenChip = '<span class="screentag busy" title="Capturing the game screen">screen…</span>'; break;
+      case 'downloading': screenChip = `<span class="screentag busy" title="${esc(augmentScreen.note ?? 'downloading augment icons')}">downloading icons…</span>`; break;
+      case 'unavailable': screenChip = `<span class="screentag bad" title="${esc(augmentScreen.note ?? 'the game screen is not readable')}">screen blocked</span>`; break;
+      case 'off': screenChip = `<span class="screentag off" title="${esc(augmentScreen.note ?? 'screen reading is disabled in settings')}">screen off</span>`; break;
+      default: screenChip = '';
+    }
+    const screenNote = augmentScreen && (augmentScreen.status === 'unavailable' || augmentScreen.status === 'downloading') && augmentScreen.note
+      ? `<div class="mayhem-note small">${esc(augmentScreen.note)}</div>` : '';
+    const offerValues = m.offers.map(o => o?.name ?? '');
+    const offerSlots = [0, 1, 2].map(i => `<input class="offer-input" data-slot="${i}" list="dl-augs" value="${esc(offerValues[i])}" placeholder="Offer ${i + 1}…" autocomplete="off" spellcheck="false" />`).join('');
+    const filled = m.offers.filter((o): o is NonNullable<typeof o> => !!o);
+    let offerBlock: string;
+    if (filled.length) {
+      const sorted = [...filled].sort((a, b) => b.score - a.score);
+      const bestId = sorted[0]!.id;
+      const delta = sorted.length > 1 ? sorted[0]!.score - sorted[1]!.score : 0;
+      offerBlock = `<div class="offer-rank">${filled.map(o => augRow(o, o.id === bestId ? '★' : '·', o.id === bestId)).join('')}</div>`
+        + (filled.length >= 2 ? `<div class="note">Take <b>${esc(sorted[0]!.name)}</b>${delta > 0 ? ` (+${delta} vs the next best)` : ' (coin flip with the next best)'}</div>` : '');
+    } else {
+      offerBlock = screenBroken
+        ? '<div class="empty small">The game screen cannot be read right now — switch League to Borderless or Windowed and offers will rank automatically. You can still type the three offers below as a fallback.</div>'
+        : '<div class="empty small">Reading the game screen — the three offer cards will be ranked here automatically the moment the augment screen appears.</div>';
+    }
+    const pickedChips = m.picked.length
+      ? m.picked.map(p => `<span class="pickchip" title="${esc(p.reasons.join(' · '))}"><img src="${esc(p.icon)}" alt="" /><span>${esc(p.name)}</span><button class="pick-x" data-unpick="${p.id}" title="Remove">×</button></span>`).join('')
+      : '<span class="muted">nothing picked yet — read from your HUD automatically</span>';
+    const rankedRows = m.ranked.slice(0, 7).map((r, i) => augRow(r, i + 1)).join('');
+    const buildLines = m.build.length ? m.build.map(l => `<li class="${esc(l.kind)}"><b>${esc(l.title)}</b><span>${esc(l.detail)}</span></li>`).join('') : '<li class="info"><span>No advice yet</span></li>';
+    const counterLines = m.counters.length ? m.counters.map(l => `<li class="${esc(l.kind)}"><b>${esc(l.title)}</b><span>${esc(l.detail)}</span></li>`).join('') : '<li class="info"><span>Not enough data yet</span></li>';
+    return `<h2>Mayhem · Augments ${modeChip}${screenChip}<span class="sub"> augment advisor</span></h2>
+<div class="mayhem-live" id="mayhem-live">${strip}</div>
+<div class="milestones">${milestones}<span class="ms-sep">—</span>${nextMs}</div>
+${note}${screenNote}
+<div class="mayhem-grid">
+  <div class="mcol">
+    <div class="mlabel">Your offer <span class="mnote">ranked for ${m.isMayhem ? 'ARAM: Mayhem' : 'this game'}</span></div>
+    ${offerBlock}
+    <details class="manual" ${screenBroken ? 'open' : ''}><summary>Manual entry (fallback) — no typing needed normally</summary>
+      <div class="offer-slots">${offerSlots}</div>
+    </details>
+    <div class="mlabel mt">Picked <span class="mnote">${m.picked.length}/4 · auto-read from your HUD</span></div>
+    <div class="picked-chips">${pickedChips}</div>
+    <details class="manual"><summary>Add a picked augment by hand</summary>
+      <input class="pick-add" list="dl-augs" placeholder="+ add a picked augment…" autocomplete="off" spellcheck="false" />
+    </details>
+    <datalist id="dl-augs"></datalist>
+    <div class="mlabel mt">Best right now <span class="mnote">your draft + the live game</span></div>
+    <div class="ranklist">${rankedRows}</div>
+  </div>
+  <div class="mcol">
+    <div class="mlabel">Build next</div>
+    <ul class="adlist">${buildLines}</ul>
+    <div class="mlabel mt">Counter play</div>
+    <ul class="adlist">${counterLines}</ul>
+    <div class="mayhem-note small">Reads the augment screen from your monitor like Blitz/Hexsight do — no APIs (Riot has none), no OCR: it matches the actual augment icons, so it works in any client language. Borderless/Windowed required; exclusive fullscreen cannot be captured.</div>
+  </div>
+</div>
+<div class="mayhem-foot"><button id="mayhem-clear" class="mini" title="Reset the picks and the offer slots for this game">Clear picks &amp; offers</button></div>`;
+  });
+  bindMayhem();
+  const stripEl = document.getElementById('mayhem-live');
+  if (stripEl) stripEl.innerHTML = mayhemStrip(m);
+}
+
+const MILESTONE_LEVELS = [3, 7, 11, 15];
+
+function bindMayhem() {
+  const root = $('#mayhem');
+  if (!root || root.hidden) return;
+  const list = root.querySelector('#dl-augs') as HTMLDataListElement | null;
+  root.querySelectorAll<HTMLInputElement>('.offer-input, .pick-add').forEach(input => {
+    if (input.dataset.bound) return;
+    input.dataset.bound = '1';
+    let debounce: ReturnType<typeof setTimeout> | null = null;
+    input.addEventListener('input', () => {
+      if (debounce) clearTimeout(debounce);
+      debounce = setTimeout(() => {
+        void api.mayhemSearch(input.value.trim(), 12).then(hits => {
+          for (const h of hits) rememberHit(h);
+          if (list) list.innerHTML = hits.map(h => `<option value="${esc(h.name)}"></option>`).join('');
+        });
+      }, 120);
+    });
+    input.addEventListener('change', () => {
+      const id = lookupHit(input.value);
+      if (id === undefined) return;
+      if (input.classList.contains('pick-add')) {
+        const picked = (lastMayhem?.picked.map(p => p.id) ?? []);
+        if (!picked.includes(id)) void api.mayhemSetPicked([...picked, id]);
+        input.value = '';
+      } else {
+        const slot = Number(input.dataset.slot ?? 0);
+        const cur = [...(lastMayhem?.offerIds ?? [0, 0, 0])];
+        cur[slot] = id;
+        void api.mayhemSetOffers(cur);
+      }
+    });
+    input.addEventListener('keydown', e => { if ((e as KeyboardEvent).key === 'Escape') { input.value = ''; input.blur(); } });
+  });
+  root.querySelectorAll<HTMLElement>('[data-unpick]:not([data-bound])').forEach(b => {
+    b.dataset.bound = '1';
+    b.onclick = () => {
+      const id = Number(b.dataset.unpick);
+      void api.mayhemSetPicked((lastMayhem?.picked.map(p => p.id) ?? []).filter(x => x !== id));
+    };
+  });
+  const clearBtn = root.querySelector<HTMLElement>('#mayhem-clear');
+  if (clearBtn && !clearBtn.dataset.bound) { clearBtn.dataset.bound = '1'; clearBtn.onclick = () => void api.mayhemClear(); }
+}
+
 // ---------------- settings panel ----------------
 let settingsBuilt = false;
 let weightTimer: ReturnType<typeof setTimeout> | null = null;
@@ -227,6 +405,10 @@ function buildSettings() {
   ($('#opt-badges-auto') as HTMLInputElement).onchange = e => void api.setSettings({ badges: { ...last!.settings.badges, auto: (e.target as HTMLInputElement).checked } });
   $('#btn-autocal').onclick = async () => { $('#autocal-status').textContent = 'working…'; $('#autocal-status').textContent = await api.autoCalibrate(); };
   ($('#opt-nonparty') as HTMLInputElement).onchange = e => void api.setSettings({ includeNonPartyTrades: (e.target as HTMLInputElement).checked });
+  ($('#opt-mayhem') as HTMLInputElement).onchange = e => void api.setSettings({ showMayhem: (e.target as HTMLInputElement).checked });
+  ($('#opt-mayhem-screen') as HTMLInputElement).onchange = e => void api.setSettings({ autoMayhemScreen: (e.target as HTMLInputElement).checked });
+  ($('#opt-clickthrough') as HTMLInputElement).onchange = e => void api.setSettings({ clickThrough: (e.target as HTMLInputElement).checked });
+  ($('#opt-exclude-areas') as HTMLTextAreaElement).onchange = e => void api.setSettings({ excludeAreas: (e.target as HTMLTextAreaElement).value });
   ($('#opt-assume-owned') as HTMLInputElement).onchange = e => void api.setSettings({ assumePartyOwnsAll: (e.target as HTMLInputElement).checked });
   ($('#opt-comfort') as HTMLTextAreaElement).onchange = e => void api.setSettings({ comfortOverrides: (e.target as HTMLTextAreaElement).value });
   ($('#opt-plans') as HTMLInputElement).onchange = e => void api.setSettings({ topPlans: Math.max(1, Math.min(10, Number((e.target as HTMLInputElement).value) || 5)) });
@@ -250,10 +432,32 @@ function syncSettings(s: Settings) {
   const bs = $('#opt-badge-scale') as HTMLInputElement; if (bs !== active) bs.value = String(s.badges.scale);
   ($('#opt-nonparty') as HTMLInputElement).checked = s.includeNonPartyTrades;
   ($('#opt-assume-owned') as HTMLInputElement).checked = s.assumePartyOwnsAll;
+  ($('#opt-mayhem') as HTMLInputElement).checked = s.showMayhem;
+  ($('#opt-mayhem-screen') as HTMLInputElement).checked = s.autoMayhemScreen;
+  ($('#opt-clickthrough') as HTMLInputElement).checked = s.clickThrough;
+  const ex = $('#opt-exclude-areas') as HTMLTextAreaElement; if (ex !== active) ex.value = s.excludeAreas;
   const ta = $('#opt-comfort') as HTMLTextAreaElement; if (ta !== active) ta.value = s.comfortOverrides;
   const pl = $('#opt-plans') as HTMLInputElement; if (pl !== active) pl.value = String(s.topPlans);
   const op = $('#opt-opacity') as HTMLInputElement; if (op !== active) op.value = String(s.opacity);
 }
+
+// ---------------- click-through hover ----------------
+// The window runs with ignore-mouse forwarding enabled (see settings.clickThrough): hovering any
+// interactive control turns ignore-mouse off so the control works; everywhere else the game gets the input.
+const INTERACTIVE = 'button, input, textarea, select, a, summary, [role="button"], [data-click]';
+let overlayIgnore = true;
+function setOverlayIgnore(ignore: boolean) {
+  if (overlayIgnore === ignore) return;
+  overlayIgnore = ignore;
+  api.overlaySetIgnoreMouseEvents(ignore);
+}
+document.addEventListener('mouseover', e => {
+  setOverlayIgnore(!(e.target as HTMLElement).closest(INTERACTIVE));
+});
+document.addEventListener('mouseout', e => {
+  const to = (e as MouseEvent).relatedTarget as HTMLElement | null;
+  if (!to || typeof to.closest !== 'function' || !to.closest(INTERACTIVE)) setOverlayIgnore(true);
+});
 
 // ---------------- wiring ----------------
 $('#btn-settings').onclick = () => { settingsOpen = !settingsOpen; ($('#settings') as HTMLElement).hidden = !settingsOpen; };

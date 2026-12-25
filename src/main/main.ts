@@ -1,6 +1,7 @@
-import { app, BrowserWindow, ipcMain, protocol, screen } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, protocol, screen } from 'electron';
 import path from 'node:path';
-import type { Settings, TeamState, UpdatePayload, Analysis } from '../shared/types';
+import { writeFileSync, readFileSync } from 'node:fs';
+import type { Settings, TeamState, UpdatePayload, Analysis, LivePlayerSnapshot, LiveSnapshot, MayhemPayload, Champion } from '../shared/types';
 import { analyze } from '../shared/analysis';
 import { ChampionRegistry, normalize } from './champions';
 import { DemoState } from './demo';
@@ -12,7 +13,11 @@ import { autoCalibrate } from './autocal';
 import type { Gray } from '../shared/match';
 import type { BadgeAnchors } from '../shared/types';
 import { log, safeJson } from './log';
-import { writeFileSync } from 'node:fs';
+import { LiveClient } from './live';
+import { AugmentScanner, type ScanResult } from './augment_scan';
+import { buildMayhemPayload } from '../shared/mayhem';
+import { parseExcludeAreas, toFractionRects } from '../shared/exclude';
+import { getAugment, searchAugments, type AugmentDef } from '../shared/augments';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'lcu', privileges: { standard: true, secure: true, supportFetchAPI: true, bypassCSP: true } }]);
 
@@ -39,6 +44,35 @@ let frozenPhaseLogged = '';
 let lastState: TeamState = { phase: 'None', isAram: false, players: [], bench: [], rerollsRemaining: 0, connected: false, source: 'lcu' };
 let lastFrozenFlag = false;
 const iconGrayCache = new Map<number, Gray>();
+
+/** ARAM Mayhem per-game state (picks / offers), persisted so a window reload does not lose them */
+const liveClient = new LiveClient();
+const augmentScannerHolder: { scanner: AugmentScanner | null; lastScanAt: number } = { scanner: null, lastScanAt: 0 };
+const AUGMENT_SCAN_INTERVAL_MS = 3500;
+interface MayhemState { gameKey: string; picked: number[]; offers: number[] }
+let mayhemState: MayhemState | null = null;
+const mayhemFile = () => path.join(app.getPath('userData'), 'mayhem-state.json');
+const validAugId = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0 && !!getAugment(n);
+const sanitizeAugIds = (v: unknown, max: number): number[] => {
+  const out: number[] = [];
+  for (const n of Array.isArray(v) ? v : []) { const id = Number(n); if (validAugId(id) && !out.includes(id)) out.push(id); if (out.length >= max) break; }
+  return out;
+};
+function loadMayhemState() {
+  try {
+    const d = JSON.parse(readFileSync(mayhemFile(), 'utf8')) as Partial<MayhemState>;
+    if (d && typeof d.gameKey === 'string') {
+      const picked = sanitizeAugIds(d.picked, 4);
+      const offersRaw = Array.isArray(d.offers) ? d.offers : [];
+      const offers = [0, 1, 2].map(i => { const id = Number(offersRaw[i] ?? 0); return validAugId(id) ? id : 0; });
+      mayhemState = { gameKey: d.gameKey, picked, offers };
+    }
+  } catch { mayhemState = null; }
+}
+function saveMayhemState() {
+  if (!mayhemState) return;
+  try { writeFileSync(mayhemFile(), JSON.stringify(mayhemState, null, 2)); } catch { /* ignore */ }
+}
 let autoCalKey = '';      // champion select for which auto-calibration already ran
 let autoCalRunning = false;
 let autoCalAttempts = 0;
@@ -82,6 +116,122 @@ async function maybeAutoCalibrate(state: TeamState, force = false): Promise<stri
 }
 const IN_GAME_PHASES = new Set(['GameStart', 'InProgress', 'Reconnect', 'WaitingForStats', 'PreEndOfGame', 'EndOfGame']);
 
+/** Fold one screen-scan result into the persisted Mayhem state (offers / picked augments). */
+function applyAugmentScan(r: ScanResult): void {
+  if (!mayhemState) return;
+  let changed = false;
+  const notes: string[] = [];
+  for (const id of r.pickedAdded) {
+    if (!mayhemState.picked.includes(id) && mayhemState.picked.length < 4) { mayhemState.picked.push(id); changed = true; notes.push(`picked ${getAugment(id)?.name ?? id}`); }
+  }
+  if (r.offers.length >= 2) {
+    const next: number[] = [r.offers[0] ?? 0, r.offers[1] ?? 0, r.offers[2] ?? 0];
+    if (JSON.stringify(next) !== JSON.stringify(mayhemState.offers)) { mayhemState.offers = next; changed = true; notes.push(`offers ${r.offers.map(id => getAugment(id)?.name ?? id).join(' | ')}`); }
+  } else if (r.offerClosed && mayhemState.offers.some(id => id > 0)) {
+    mayhemState.offers = [0, 0, 0]; changed = true; notes.push('offer screen closed');
+  }
+  if (changed) { saveMayhemState(); log.info(`mayhem: ${notes.join('; ')}`); }
+}
+
+/** Screen reading for Mayhem: on/off via settings, outside games the chip is hidden. Fire-and-forget; the payload picks up the last result. */
+let lastAugmentScreen: UpdatePayload['augmentScreen'] = null;
+function kickAugmentScan(state: TeamState): void {
+  if (demo) { lastAugmentScreen = { status: 'off', note: 'screen reading is paused in demo mode' }; return; }
+  if (!store.settings.autoMayhemScreen || !store.settings.showMayhem) { lastAugmentScreen = { status: 'off', note: 'screen reading is disabled in settings' }; return; }
+  if (!IN_GAME_PHASES.has(state.phase)) { lastAugmentScreen = null; return; }
+  void (async () => {
+    const holder = augmentScannerHolder;
+    holder.scanner ??= new AugmentScanner(app.getPath('userData'), debug);
+    const scanner = holder.scanner;
+    let ready = scanner.cachedIconCount() >= 250;
+    if (!ready) ready = await scanner.ensureIcons();
+    if (!ready) { lastAugmentScreen = { status: 'downloading', note: 'augment icons are downloading once; screen reading starts as soon as they are cached' }; return; }
+    if (Date.now() - holder.lastScanAt < AUGMENT_SCAN_INTERVAL_MS) { lastAugmentScreen = scanner.last(); return; }
+    holder.lastScanAt = Date.now();
+    const exclude = [] as { fx: number; fy: number; fw: number; fh: number }[];
+    // user-configured ignore regions (third-party tier-labelled icons) — fractions of the screen
+    {
+      const primary = screen.getPrimaryDisplay();
+      exclude.push(...toFractionRects(parseExcludeAreas(store.settings.excludeAreas), primary.size.width, primary.size.height));
+    }
+    if (win) { // our own overlay contains small augment icons: keep it out of the matcher (primary screen is what gets captured)
+      const bounds = win.getBounds();
+      const primary = screen.getPrimaryDisplay();
+      const onPrimary = screen.getDisplayMatching(bounds).id === primary.id;
+      if (onPrimary) {
+        const originX = primary.bounds.x, originY = primary.bounds.y, fullW = primary.size.width, fullH = primary.size.height;
+        const pad = 40; // be generous: capture DPI and scaling may differ from window coordinates
+        exclude.push({
+          fx: Math.max(0, (bounds.x - originX - pad) / fullW),
+          fy: Math.max(0, (bounds.y - originY - pad) / fullH),
+          fw: Math.min(1, (bounds.width + pad * 2) / fullW),
+          fh: Math.min(1, (bounds.height + pad * 2) / fullH),
+        });
+      }
+    }
+    // ability-augment detection: the chosen ability's icon is on the card; we need to know which champion that is
+    const src = frozenState && !lastFrozenFlag ? frozenState : lastState;
+    const meChamp = (src.players ?? []).find(p => p.isLocal);
+    const abilityAlias = meChamp ? registry.get(meChamp.championId)?.alias : undefined;
+    lastAugmentScreen = { status: 'scanning' };
+    const res = await scanner.scan(exclude, abilityAlias);
+    applyAugmentScan(res);
+    lastAugmentScreen = { status: res.status, note: res.note };
+  })().catch(e => { log.warn('augment scan failed', e); lastAugmentScreen = { status: 'unavailable', note: 'screen read failed' }; });
+}
+
+/** Build the Mayhem payload: live game data when available, draft-only predictions otherwise. */
+async function buildMayhem(state: TeamState, frozen: TeamState | null): Promise<MayhemPayload | null> {
+  if (!store.settings.showMayhem) return null;
+  const source = frozen?.players.length ? frozen : state;
+  const demoMode = demo;
+  const live = demoMode ? demoState.getMayhemDemo().live : await liveClient.snapshot();
+  const isAram = source.isAram || (!!live && (live.mapNumber === 12 || live.gameMode === 'ARAM' || live.gameMode === 'KIWI'));
+  const inGamePhase = IN_GAME_PHASES.has(state.phase);
+  if (!(isAram || inGamePhase || demoMode)) return null;
+  const isMayhem = live ? live.gameMode === 'KIWI' : isAram;
+
+  let team: Champion[] = [];
+  let enemy: Champion[] = [];
+  if (demoMode) {
+    const d = demoState.getMayhemDemo();
+    team = d.team; enemy = d.enemy;
+  } else if (source.players.length) {
+    team = source.players.map(p => registry.get(p.championId)).filter((c): c is Champion => !!c);
+  }
+
+  let players = live?.players;
+  if (!demoMode && live?.players.length) {
+    const resolved = live.players.map(p => {
+      const champ = registry.find(p.championName);
+      return champ ? { ...p, championId: champ.id, ref: champ } : { ...p, ref: undefined as Champion | undefined };
+    });
+    const meTeam = live.players.find(p => p.isMe)?.team ?? '';
+    const mine = resolved.filter(r => meTeam ? r.team === meTeam : r.isMe).map(r => r.ref).filter((c): c is Champion => !!c);
+    enemy = resolved.filter(r => meTeam ? r.team !== meTeam : !r.isMe).map(r => r.ref).filter((c): c is Champion => !!c);
+    if (!team.length) team = mine;
+    players = resolved.map(({ ref: _ref, ...p }) => p);
+  }
+
+  const localPick = source.players.find(p => p.isLocal);
+  const meChamp = localPick ? registry.get(localPick.championId) : team[0];
+  const key = live?.gameKey ?? `cs:${source.players.map(p => p.championId).join(',')}`;
+  if (!mayhemState || mayhemState.gameKey !== key) {
+    const d = demoMode ? demoState.getMayhemDemo() : null;
+    mayhemState = { gameKey: key, picked: d ? [...d.picked] : [], offers: d ? [d.offers[0] ?? 0, d.offers[1] ?? 0, d.offers[2] ?? 0] : [0, 0, 0] };
+    if (augmentScannerHolder.scanner) augmentScannerHolder.scanner.reset();
+    augmentScannerHolder.lastScanAt = 0;
+    saveMayhemState();
+    log.info(`mayhem: new game context ${key.slice(0, 80)}`);
+  }
+  const liveForPayload: LiveSnapshot | null = !live ? null : (players === live.players ? live : { ...live, players: players ?? live.players });
+  return buildMayhemPayload({
+    active: true, inGame: !!live, isMayhem, gameMode: live?.gameMode ?? 'ARAM',
+    live: liveForPayload, me: meChamp, team, enemy,
+    pickedIds: mayhemState.picked, offerIds: mayhemState.offers,
+  });
+}
+
 const DISCONNECTED: TeamState = { phase: 'None', isAram: false, players: [], bench: [], rerollsRemaining: 0, connected: false, source: 'lcu' };
 
 function createWindow() {
@@ -97,6 +247,7 @@ function createWindow() {
   });
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setOpacity(store.settings.opacity);
+  applyClickThrough();
   win.setMenuBarVisibility(false);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // Electron >= 35 passes the details on the event object; older versions pass (level, message) arguments
@@ -115,6 +266,14 @@ function createWindow() {
   win.on('resize', saveBounds);
   win.on('closed', () => { win = null; });
   badges?.registerOwnWindow(win);
+}
+
+/** The overlay must never eat mouse input: click-through everywhere, except that the renderer toggles
+ *  ignore-mouse off while the cursor is over an interactive control (button/input/link/summary). */
+function applyClickThrough(): void {
+  if (!win) return;
+  if (store.settings.clickThrough) win.setIgnoreMouseEvents(true, { forward: true });
+  else win.setIgnoreMouseEvents(false);
 }
 
 function comfortOverrides(state: TeamState): Map<number, Set<number>> {
@@ -198,11 +357,13 @@ async function tick() {
     if (state.phase !== 'ChampSelect') { autoCalKey = ''; autoCalAttempts = 0; autoCalBenchSeen = 0; }
     else if (!frozen) void maybeAutoCalibrate(state);
 
+    kickAugmentScan(lastState);
     const icons: Record<number, string> = {};
     const ids = new Set<number>([...state.players.map(p => p.championId), ...state.bench, ...(lastAnalysis?.plans.flatMap(p => p.assignment) ?? []), ...(lastAnalysis?.teamForm.flatMap(t => t.top.map(e => e.championId)) ?? [])]);
     for (const id of ids) icons[id] = registry.iconUrl(id, !!lcu && !demo);
 
-    const payload: UpdatePayload = { state, analysis: lastAnalysis, settings: store.settings, icons, lcuStatus: (demo ? 'Demo mode' : lcuStatus) + (debug ? ' [debug]' : ''), demo, frozen, calibrating: badges?.calibrating ?? false };
+    const mayhem = await buildMayhem(state, frozenState);
+    const payload: UpdatePayload = { state, analysis: lastAnalysis, settings: store.settings, icons, lcuStatus: (demo ? 'Demo mode' : lcuStatus) + (debug ? ' [debug]' : ''), demo, frozen, calibrating: badges?.calibrating ?? false, mayhem, augmentScreen: lastAugmentScreen };
     win.webContents.send('update', payload);
     try { badges?.update(state, lastAnalysis, store.settings.badges, frozen); } catch (e) { log.warn('badge window update failed', e); }
   } catch (e) {
@@ -235,6 +396,7 @@ function logStateChange(state: TeamState, analysisMs: number) {
 
 app.whenReady().then(() => {
   store = new Store(app.getPath('userData'));
+  loadMayhemState();
   registry = new ChampionRegistry(app.getPath('userData'));
   log.init(app.getPath('userData'), debug);
   log.info(`ARAM overlay starting: electron=${process.versions.electron} node=${process.versions.node} demo=${demo} debug=${debug} userData=${app.getPath('userData')}`);
@@ -255,6 +417,7 @@ app.whenReady().then(() => {
     const s = store.updateSettings(patch);
     settingsVersion++;
     if (patch.opacity !== undefined && win) win.setOpacity(s.opacity);
+    if (patch.clickThrough !== undefined) applyClickThrough();
     void tick();
     return s;
   });
@@ -274,6 +437,22 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('demo:toggle', () => { demo = !demo; lastKey = ''; void tick(); return demo; });
   ipcMain.handle('demo:shuffle', () => { demoState.shuffle(); lastKey = ''; void tick(); });
+  ipcMain.handle('mayhem:search', (_e, req: { query?: string; limit?: number }) =>
+    searchAugments(String(req?.query ?? ''), Math.min(24, Number(req?.limit ?? 14) || 14))
+      .map((a: AugmentDef) => ({ id: a.id, name: a.name, rarity: a.rarity, icon: a.icon, aram: a.aram })));
+  ipcMain.handle('mayhem:setPicked', (_e, ids: unknown) => {
+    if (!mayhemState) return;
+    mayhemState.picked = sanitizeAugIds(ids, 4); saveMayhemState(); void tick();
+  });
+  ipcMain.handle('mayhem:setOffers', (_e, ids: unknown) => {
+    if (!mayhemState) return;
+    const arr = sanitizeAugIds(ids, 3);
+    mayhemState.offers = [arr[0] ?? 0, arr[1] ?? 0, arr[2] ?? 0]; saveMayhemState(); void tick();
+  });
+  ipcMain.handle('mayhem:clear', () => {
+    if (!mayhemState) return;
+    mayhemState.picked = []; mayhemState.offers = [0, 0, 0]; saveMayhemState(); void tick();
+  });
   ipcMain.handle('badges:calibrate:start', () => { badges?.startCalibration(); void tick(); });
   ipcMain.handle('badges:calibrate:save', (_e, anchors: BadgeAnchors) => {
     // the markers were placed on the bench as it is right now: remember how many champions that was
@@ -285,11 +464,26 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('badges:calibrate:cancel', () => { badges?.endCalibration(); void tick(); });
   ipcMain.handle('badges:auto', async () => { const r = await maybeAutoCalibrate(lastState, true); void tick(); return r; });
+  ipcMain.on('overlay:setIgnoreMouseEvents', (_e, ignore: boolean) => {
+    if (!win) return;
+    if (store.settings.clickThrough) win.setIgnoreMouseEvents(!!ignore, { forward: true });
+    else win.setIgnoreMouseEvents(false);
+  });
   ipcMain.on('window:close', () => app.quit());
   ipcMain.on('window:minimize', () => win?.minimize());
 
   badges = new BadgeWindow(path.join(__dirname, 'preload.js'), path.join(__dirname, 'renderer', 'badges.html'));
   createWindow();
+  try {
+    globalShortcut.register('CommandOrControl+Shift+M', () => {
+      const next = !store.settings.clickThrough;
+      store.updateSettings({ clickThrough: next });
+      applyClickThrough();
+      settingsVersion++;
+      log.info(`click-through ${next ? 'enabled' : 'disabled'} (Ctrl+Shift+M)`);
+      void tick();
+    });
+  } catch (e) { log.warn('global shortcut Ctrl+Shift+M unavailable', e); }
   // the badge window follows the client window: cheap Win32 calls, so poll faster than the client API
   setInterval(() => { try { badges?.update(frozenState && !lastFrozenFlag ? frozenState : lastState, lastAnalysis, store.settings.badges, lastFrozenFlag); } catch { /* ignore */ } }, 250);
   setInterval(() => void tick(), 1000);
@@ -297,4 +491,4 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => badges?.destroy());
+app.on('before-quit', () => { try { globalShortcut.unregisterAll(); } catch { /* ignore */ } badges?.destroy(); });

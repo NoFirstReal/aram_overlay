@@ -44,7 +44,9 @@ npm run demo
 Tests:
 
 ```bash
-npm test
+npm test       # unit tests (node:test) for scoring, matching, augment catalog, Mayhem payload
+npm run test:dom   # builds, then smoke-tests the shipped renderer bundle headlessly (jsdom):
+                   # offer rows, shared-art disclosure, click-through hover, settings wiring
 ```
 
 ## How it works
@@ -84,12 +86,64 @@ members' comfort feeds the plans; everyone's top champions are shown in the "Tea
 border when the champion is currently on the bench or in the team. Trade rows also show what the other player has
 done on the champion they would receive.
 
+## ARAM: Mayhem — augment advisor, build and counters
+
+The overlay also helps once the game has started, in ARAM: Mayhem (the augment mode, `gameMode: KIWI`) and it is
+useful in plain ARAM as well. A **Mayhem · Augments** card appears in ARAM games (toggle it off in ⚙ if you do not
+want it) and stays useful from champion select to the Nexus dying:
+
+- **Offer ranking — read from the screen.** Riot never exposes the three offered augment cards — not through the Live Client Data API, not through the LCU — so, like Blitz/Porofessor/iTero/Hexsight, the overlay captures the League window and recognizes the three card icons by template matching (language-independent — no OCR, no language pack). They are scored for your champion (AD/AP scaling, carry/enchanter/frontline synergies), your team and the enemy lineup (Grievous Wounds into healing, armor/MR into their damage type, CC into a carry), your already-picked augments (shared scaling clusters) and the live game (being behind → gold/XP and survival; ahead → snowballing damage). The best one is highlighted, with a Δ against the next best.
+  - Requirements: the game must run in **Borderless** or **Windowed** mode (exclusive fullscreen can't be captured), the League window should be on the **primary monitor**, and the first scan downloads the ~285 augment icons once into the app data folder (they are cached, so it works offline afterwards).
+  - A chip in the card shows the detection state (`auto ✓`, `scanning…`, `downloading icons…`, `screen blocked`, `screen off`). If detection can't see anything (e.g. exclusive fullscreen), a manual offer-slot editor appears as a collapsed fallback — open it and type or paste the three augments there; everything else keeps working.
+  - Toggle it in ⚙ ("Auto-read augment offers from the screen") if you prefer manual entry only; it scans the primary screen every 3.5 s while an ARAM: Mayhem game is running and never sends pixels anywhere.
+- **Best picks overall.** Below the offer slots: a live ranking of the strongest augments for the current context,
+  refreshed every second — handy from champion select onwards, before the first offer even appears.
+- **Picked tray — read from the HUD.** The icons of the augments you already picked stay visible in your HUD; the overlay matches them the same way and confirms a pick only after it has been seen stably in the same spot across several scans (so nothing is added by accident). Picks persist per game, reset automatically on the next game, and can be cleared with a button. If auto-reading is unavailable, click them in manually in the same fallback editor.
+- **Build next.** Item recommendations driven by what you picked and by the enemy lineup (damage type, sustain,
+  healing), not generic tier lists.
+- **Counter play.** Who to punish — their hypercarry/enchanter, the fed enemy from live K/D/A and levels, whether
+  they chain CC, whether you lack lockdown, and how to play from ahead/behind.
+- **Live data.** Game time, your level, gold, K/D/A, team kills and level averages come from the read-only Live
+  Client Data API (`127.0.0.1:2999`, no key, Riot-sanctioned). Milestones for augment picks (Lv 3 · 7 · 11 · 15)
+  are shown with the next one highlighted.
+
+Augment data (names, rarities, descriptions, icons, filter tags) is bundled from CommunityDragon at build time, so
+it works offline and updates on every March/November patch. Refresh it with:
+
+```bash
+npm run fetch-augments
+```
+
+(this also rebuilds `src/shared/data/augment_art_groups.generated.ts`, which groups the Large emblem art by pixel
+similarity — Riot ships the same artwork under several paths, so URL-identical grouping misses most shared art.
+Requires Python 3 with Pillow; the catalog itself works without it, grouping falls back to URL equality.)
+
+Augment icons are bundled from CommunityDragon at build time for scoring, and cached once at runtime for screen recognition (`<userData>/augment-icons/` and `<userData>/augment-icons-large/`). Ability-augment cards (e.g. "Reaping Slash may deal bonus damage") render your own champion's spell icon, so those are matched against Data Dragon spell icons fetched once per patch into `<userData>/ability-icons/` — also a fetch-once, disk-cached lookup, never per scan. Augment scoring is heuristic (no win-rate data exists for
+Mayhem that Riot publishes or the client exposes); treat it as a strong second opinion, not an oracle.
+
+Augments that share indistinguishable emblem art (Riot re-encodes the same artwork under several asset paths) are disclosed in the UI: the offer lists the names of all augments sharing that art, and the reason says the card text decides which one. The pick confirmation itself only fires above the recognition threshold for unambiguous art.
+
+**Kayn forms.** The Mayhem transformation bar is shared; 500 progress unlocks it, and *which* form unlocks is decided by which enemy type you damaged more (ranged hits → Shadow Assassin, melee hits → Rhaast, ties on near-even progress break by the last damage type). The overlay reads the enemy lineup and the augments you picked and tells you which form your game is actually funding — and whom to hit on purpose to fill the side you want.
+
+| Mayhem piece | File |
+| --- | --- |
+| Augment catalog (bundled, generated) | `src/shared/data/augments.generated.ts` (via `scripts/fetch_augments.mjs`) |
+| Same-emblem art groups (generated) | `src/shared/data/augment_art_groups.generated.ts` (via `scripts/build_art_groups.py`) |
+| Augment types and search | `src/shared/augments.ts` |
+| Scoring, offer ranking, build and counter advice | `src/shared/mayhem.ts` |
+| Screen capture + icon template matching (auto offers/picks) | `src/main/augment_scan.ts` (capture, icon cache), `src/main/augment_worker.ts` (matcher) |
+| Offer-row / picked-icon decision logic (unit-tested) | `src/shared/augment_classify.ts` |
+| Live Client Data API reader | `src/main/live.ts` |
+| UI card | `src/renderer/renderer.ts` (`#mayhem`) |
+
 ## Notes and limits
 
 - The trait table is hand-curated and opinionated; tweak numbers in `champion_data.ts` to taste. Champions
   missing from the table get rough traits from their role tags and are marked "approx." in the UI.
 - Trades with non-party teammates need their acceptance; they are off by default.
 - The window is always on top and remembers its position. Drag it by the title bar.
+- **Click-through mode** (on by default) makes the overlay fully transparent to the mouse while you play — clicks land in the game, never on the overlay. Hovering a control (buttons, checkboxes, the settings panel) temporarily re-enables mouse input so the controls stay usable. Toggle it in ⚙ or with **Ctrl+Shift+M**.
+- **Exclude areas**: in ⚙ you can list screen rectangles (one `x y width height` per line, in pixels, `#` comments allowed) that always count as "do not match here" for augment recognition. Use it to hide third-party overlays whose tier-labelled icons sit on the game screen and fool template matching. Example: `1712 96 207 984`.
 - Settings live in `%APPDATA%/aram-overlay/settings.json`.
 
 ## Debug mode
@@ -120,6 +174,14 @@ Writes two files to `%APPDATA%\aram-overlay\` (the exact path is printed on star
   is installed somewhere unusual.
 - **Friends show no mastery** – the client does not always expose other players' mastery; use the comfort pick
   overrides in ⚙.
+- **The Mayhem card says "screen blocked"** – exclusive fullscreen cannot be captured by any app. Switch League
+  to **Borderless** (recommended) or **Windowed** in the video settings, and keep the game on the **primary
+  monitor** (multi-monitor capture is a follow-up). If your own overlay covers the offer cards, move it aside —
+  the overlay's own area is excluded from matching.
+- **The Mayhem card says "downloading icons…"** – the first run downloads the ~285 augment icons once; leave the
+  overlay open for a minute on any screen and it will finish (they are cached offline afterwards). If downloads
+  keep failing, check that you can open `raw.communitydragon.org` in a browser — or disable screen reading in ⚙
+  and use the manual fallback editor.
 
 ## Download
 

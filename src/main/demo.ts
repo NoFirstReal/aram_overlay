@@ -1,5 +1,6 @@
-import type { Player, TeamState } from '../shared/types';
+import type { Champion, LiveSnapshot, Player, TeamState } from '../shared/types';
 import { CURATED } from '../shared/champion_data';
+import { ALL_AUGMENTS } from '../shared/augments';
 
 /** Fake champion select so the overlay can be developed and tested without the League client running. */
 export class DemoState {
@@ -28,6 +29,42 @@ export class DemoState {
     if (!other) throw new Error('No such player');
     [me.championId, other.championId] = [other.championId, me.championId];
     this.state = { ...this.state };
+  }
+
+  /** Fake ARAM Mayhem live state so the panel can be developed without a game. */
+  getMayhemDemo(): { live: LiveSnapshot; team: Champion[]; enemy: Champion[]; picked: number[]; offers: number[] } {
+    const ids = this.state.players.map(p => p.championId);
+    const enemyIds = CURATED.map(c => c.id).filter(id => !ids.includes(id)).slice(0, 5);
+    const byId = new Map(CURATED.map(c => [c.id, c]));
+    const team = ids.map(id => byId.get(id)!).filter(Boolean);
+    const enemy = enemyIds.map(id => byId.get(id)!).filter(Boolean);
+    const mkPlayers = (champs: Champion[], side: string, me: boolean): LiveSnapshot['players'] =>
+      champs.map((c, i) => ({
+        championId: c.id, championName: c.name, team: side, level: 8 + (i % 3),
+        kills: 3 + i * 2, deaths: 1 + (i % 4), assists: 5 + i, items: [3157 + i, 3102 + i],
+        isDead: false, respawnTimer: 0, isMe: me && i === 0,
+      }));
+    const players = [...mkPlayers(team, 'ORDER', true), ...mkPlayers(enemy, 'CHAOS', false)];
+    const live: LiveSnapshot = {
+      available: true, gameMode: 'KIWI', mapNumber: 12, gameKey: 'demo-mayhem',
+      gameTimeSec: 742, myLevel: 9, myGold: 4350,
+      myKDA: { kills: 8, deaths: 2, assists: 7 },
+      myTeamKills: 26, enemyTeamKills: 18, myTeamAvgLevel: 8.6, enemyAvgLevel: 7.4,
+      players, fetchedAt: Date.now(),
+    };
+    const pick = (pred: (a: typeof ALL_AUGMENTS[number]) => boolean) => ALL_AUGMENTS.find(pred)?.id ?? 0;
+    const picked = [
+      pick(a => a.rarity === 'prismatic' && a.cats.includes('haste')),
+      pick(a => a.rarity === 'gold' && a.cats.includes('as')),
+      0,
+      0,
+    ].filter(Boolean);
+    const offers = [
+      pick(a => a.rarity === 'silver' && a.cats.includes('economy') && a.aram),
+      pick(a => a.rarity === 'gold' && a.cats.includes('crit') && a.aram),
+      pick(a => a.rarity === 'prismatic' && a.cats.includes('ap') && a.aram),
+    ];
+    return { live, team, enemy, picked, offers };
   }
 
   private generate(): TeamState {

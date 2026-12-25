@@ -65,6 +65,10 @@ export const DEFAULT_SETTINGS: Settings = {
   topPlans: 5,
   opacity: 0.96,
   compact: false,
+  showMayhem: true,
+  autoMayhemScreen: true,
+  clickThrough: true,
+  excludeAreas: '',
 };
 
 const TRAIT_LABELS: Record<NumericTrait, string> = {

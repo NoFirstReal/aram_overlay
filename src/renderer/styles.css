@@ -134,3 +134,77 @@ button.chip.goal.active { border-color: var(--accent); color: var(--accent); }
 .weight { display: grid; grid-template-columns: 84px 1fr 28px; gap: 5px; align-items: center; font-size: 10px; color: var(--muted); }
 .weight input { width: 100%; }
 details summary { cursor: pointer; color: var(--muted); margin: 5px 0; }
+
+/* mayhem card */
+#mayhem .livechip { background: var(--card2); border: 1px solid var(--border); border-radius: 999px; padding: 0 7px; font-size: 10px; line-height: 16px; color: var(--text); white-space: nowrap; }
+.mayhem-live { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 0; align-items: center; }
+.good-chip { border-color: var(--good); color: var(--good); }
+.warn-chip { border-color: var(--bad); color: var(--bad); }
+.modechip { font-size: 8px; color: #0f1319; background: var(--accent); border-radius: 3px; padding: 1px 5px; letter-spacing: .06em; font-weight: 700; }
+.modechip.plain { background: var(--border); color: var(--muted); font-weight: 400; }
+.milestones { display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--muted); margin: 2px 0 4px; }
+.milestones .ms { border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; font-size: 9px; color: var(--muted); }
+.milestones .ms.on { border-color: var(--good); color: var(--good); }
+.ms-sep { color: var(--border); }
+.mayhem-grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 8px; }
+.mcol { min-width: 0; }
+.mlabel { font-size: 10px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); display: flex; gap: 6px; align-items: baseline; margin: 2px 0 3px; }
+.mlabel .mnote { text-transform: none; letter-spacing: 0; font-size: 9px; color: var(--muted); opacity: .75; }
+.mlabel.mt { margin-top: 7px; }
+.offer-slots { display: flex; gap: 4px; }
+.offer-input, .pick-add { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 3px 6px; font: inherit; font-size: 10px; }
+.offer-input:focus, .pick-add:focus { outline: none; border-color: var(--accent); }
+.augrow { display: flex; gap: 5px; align-items: center; padding: 2px 3px; border: 1px solid transparent; border-radius: 6px; }
+.augrow:hover { background: var(--card2); }
+.augrow.best { border-color: var(--accent); background: var(--card2); }
+.augrow img { width: 26px; height: 26px; border-radius: 4px; background: var(--bg); }
+.augrow .body { min-width: 0; }
+.augrow.best .ranknum { color: var(--accent); }
+.ranknum { width: 13px; text-align: center; color: var(--muted); font-size: 11px; flex: 0 0 auto; }
+.augrow .title { display: flex; align-items: center; gap: 4px; font-size: 10.5px; }
+.augrow .title b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rar { font-size: 8px; text-transform: uppercase; letter-spacing: .05em; padding: 0 3px; border-radius: 3px; border: 1px solid currentColor; }
+.rk-silver { color: #c2cbd6; } .rk-gold { color: #e8c86a; } .rk-prismatic { color: #d98cff; } .rk-event { color: #ff8fb0; }
+.modemini { font-size: 8px; color: #0f1319; background: #d98cff; border-radius: 3px; padding: 0 3px; font-weight: 700; }
+.reasons { font-size: 9.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scorebar { position: relative; width: 46px; height: 13px; background: var(--card2); border-radius: 7px; overflow: hidden; margin-left: auto; flex: 0 0 auto; }
+.scorebar div { height: 100%; background: linear-gradient(90deg, #3b4a63, var(--accent)); }
+.scorebar span { position: absolute; right: 4px; top: 0; font-size: 8.5px; line-height: 13px; color: #fff; text-shadow: 0 0 2px #000; }
+.offer-rank { display: flex; flex-direction: column; gap: 2px; margin-top: 3px; }
+.empty.small { font-size: 9.5px; color: var(--muted); padding: 3px 1px; line-height: 1.45; }
+.picked-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+.pickchip { display: inline-flex; align-items: center; gap: 4px; background: var(--card2); border: 1px solid var(--border); border-radius: 6px; padding: 1px 3px 1px 2px; font-size: 9.5px; }
+.pickchip img { width: 16px; height: 16px; border-radius: 3px; }
+.pick-x { border: none; background: transparent; color: var(--muted); padding: 0 2px; cursor: pointer; font-size: 11px; line-height: 1; }
+.pick-x:hover { color: var(--bad); }
+.ranklist { display: flex; flex-direction: column; gap: 2px; }
+.adlist { list-style: none; margin: 0; padding: 0; }
+.adlist li { display: flex; gap: 5px; padding: 3px 5px; margin-bottom: 3px; border-left: 2px solid var(--border); border-radius: 2px; background: var(--card2); font-size: 9.5px; line-height: 1.4; }
+.adlist li b { flex: 0 0 auto; max-width: 38%; color: var(--accent); font-size: 9px; text-transform: uppercase; letter-spacing: .03em; padding-top: 1px; }
+.adlist li span { color: var(--text); opacity: .88; }
+.adlist li.item { border-left-color: var(--good); }
+.adlist li.counter { border-left-color: var(--party); }
+.adlist li.warning { border-left-color: var(--bad); }
+.adlist li.info { border-left-color: var(--border); }
+.mayhem-note { font-size: 9.5px; color: var(--muted); margin: 4px 0; line-height: 1.4; }
+.mayhem-note.small { font-size: 8.5px; opacity: .85; margin-top: 6px; }
+.mayhem-foot { display: flex; justify-content: flex-end; margin-top: 4px; }
+.mini { font-size: 9px; padding: 1px 7px; }
+@media (max-width: 560px) {
+  .mayhem-grid { grid-template-columns: 1fr; }
+  .offer-slots { flex-direction: column; }
+}
+.pickchip span { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ranklist .augrow img { width: 30px; height: 30px; }
+
+/* screen-reading chip + manual fallback */
+.screentag { font-size: 8px; border-radius: 3px; padding: 1px 5px; letter-spacing: .06em; font-weight: 700; border: 1px solid var(--border); color: var(--muted); text-transform: uppercase; }
+.screentag.ok { color: #0f1319; background: var(--good); border-color: var(--good); }
+.screentag.busy { color: #0f1319; background: var(--accent); border-color: var(--accent); }
+.screentag.bad { color: #0f1319; background: var(--bad); border-color: var(--bad); }
+.screentag.off { color: var(--muted); background: transparent; }
+details.manual { margin: 3px 0; border: 1px dashed var(--border); border-radius: 6px; padding: 2px 6px 4px; }
+details.manual summary { cursor: pointer; font-size: 9px; color: var(--muted); user-select: none; outline: none; }
+details.manual[open] summary { color: var(--accent); }
+details.manual .offer-slots { margin-top: 4px; }
+.pick-add { margin-top: 3px; }

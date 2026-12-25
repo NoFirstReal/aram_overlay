@@ -19,6 +19,7 @@
 
   <main id="app">
     <section id="info" class="card"></section>
+    <section id="mayhem" class="card" hidden></section>
     <section id="team" class="card"></section>
     <section id="form" class="card"></section>
     <section id="picks" class="card"></section>
@@ -41,6 +42,11 @@
         <span id="autocal-status" class="note"></span>
         <label>Badge size <input type="range" id="opt-badge-scale" min="0.7" max="1.6" step="0.1" /></label></div>
       <div class="row toggle"><label><input type="checkbox" id="opt-nonparty" /> Suggest trades with non-party teammates (they must accept)</label></div>
+      <div class="row toggle"><label><input type="checkbox" id="opt-mayhem" /> Show the ARAM: Mayhem panel (augment ranking, build and counter advice)</label></div>
+      <div class="row toggle"><label><input type="checkbox" id="opt-mayhem-screen" /> Read augment offers &amp; picks from the game screen automatically (borderless/windowed; no OCR, icon matching — works in any language)</label></div>
+      <div class="row toggle"><label><input type="checkbox" id="opt-clickthrough" /> Click-through mode: mouse input passes through to the game, controls still work. Shortcut: Ctrl+Shift+M</label></div>
+      <div class="row"><label>Ignore regions for screen reading, one per line: <code>x y w h</code> in screen pixels (third-party tier overlays draw augment icons the scanner must not match)</label>
+        <textarea id="opt-exclude-areas" rows="3" spellcheck="false" placeholder="1712 96 207 984"></textarea></div>
       <div class="row toggle"><label><input type="checkbox" id="opt-assume-owned" /> Assume party members own every bench champion</label></div>
       <div class="row"><label>Comfort picks of friends (one per line: <code>Name: Ahri, Lux</code>) — used when their mastery cannot be read</label>
         <textarea id="opt-comfort" rows="3" spellcheck="false"></textarea></div>

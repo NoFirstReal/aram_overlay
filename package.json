@@ -9,7 +9,9 @@
     "start": "node scripts/build.mjs && electron .",
     "demo": "node scripts/build.mjs && electron . --demo",
     "debug": "node scripts/build.mjs && electron . --aram-debug",
-    "test": "node scripts/build.mjs --tests && node --test \"dist/test/**/*.test.js\"",
+    "test": "node scripts/build.mjs --tests && node --test dist/test/",
+    "test:dom": "node scripts/build.mjs && tsx tools/dom_smoke.mts",
+    "fetch-augments": "node scripts/fetch_augments.mjs && python3 scripts/build_art_groups.py",
     "package": "node scripts/build.mjs && electron-builder --win --publish never"
   },
   "devDependencies": {
@@ -17,6 +19,8 @@
     "electron": "^45.1.0",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
+    "jsdom": "^29.1.1",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2"
   },
   "author": "ebialobrzeski",

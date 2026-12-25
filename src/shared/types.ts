@@ -116,6 +116,14 @@ export interface Settings {
   topPlans: number;
   opacity: number;
   compact: boolean;
+  /** show the ARAM: Mayhem augment / build / counter panel */
+  showMayhem: boolean;
+  /** read augment offers/picks from the game screen instead of typing them by hand */
+  autoMayhemScreen: boolean;
+  /** click-through mode: mouse clicks pass through the overlay to the game (toggle with Ctrl+Shift+M) */
+  clickThrough: boolean;
+  /** extra screen areas (one per line: "x y w h" as fractions of the screen) excluded from augment reading, e.g. to ignore another overlay that draws augment icons */
+  excludeAreas: string;
 }
 
 export interface SynergyHit {
@@ -190,6 +198,86 @@ export interface Analysis {
   computedAt: number;
 }
 
+/** One player as reported by the Live Client Data API (port 2999). */
+export interface LivePlayerSnapshot {
+  championId: number;           // resolved through the champion registry; 0 when unknown
+  championName: string;         // raw championName from the API
+  team: string;                 // ORDER / CHAOS (may be missing on some builds)
+  level: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  items: number[];
+  isDead: boolean;
+  respawnTimer: number;
+  isMe: boolean;
+}
+
+/** Snapshot of the running game from the Live Client Data API. Null when the game server has no data (loading screen / not in game / client closed). */
+export interface LiveSnapshot {
+  available: boolean;
+  gameMode: string;             // e.g. ARAM, KIWI (ARAM: Mayhem), CLASSIC
+  mapNumber: number;            // 12 = Howling Abyss
+  gameKey: string;              // stable per game, used to reset per-game Mayhem state
+  gameTimeSec: number;
+  myLevel: number;
+  myGold: number;
+  myKDA: { kills: number; deaths: number; assists: number };
+  myTeamKills: number;
+  enemyTeamKills: number;
+  myTeamAvgLevel: number;
+  enemyAvgLevel: number;
+  players: LivePlayerSnapshot[];
+  fetchedAt: number;
+}
+
+export type AugmentRarity = 'silver' | 'gold' | 'prismatic' | 'event';
+
+/** An augment definition from the bundled catalog, after scoring. */
+export interface ScoredAugment {
+  id: number;
+  name: string;
+  rarity: AugmentRarity;
+  icon: string;
+  aram: boolean;
+  cats: string[];
+  score: number;                // 0..99, higher is better for the current context
+  reasons: string[];
+}
+
+export interface AdviceLine {
+  title: string;                // short headline, e.g. "Anti-heal is urgent"
+  detail: string;               // one sentence with the why
+  kind: 'item' | 'counter' | 'warning' | 'info';
+}
+
+/** Everything the Mayhem panel needs; null outside ARAM / before the game exists. */
+export interface MayhemPayload {
+  active: boolean;              // false outside ARAM (panel hidden)
+  inGame: boolean;              // live client data is flowing
+  isMayhem: boolean;            // gameMode === KIWI
+  gameMode: string;
+  gameTimeSec: number;
+  myLevel: number;
+  myGold: number;
+  myKDA: { kills: number; deaths: number; assists: number };
+  myTeamKills: number;
+  enemyTeamKills: number;
+  ahead: boolean;
+  behind: boolean;
+  milestones: { level: number; reached: boolean }[];
+  nextMilestone: number | null;
+  picked: ScoredAugment[];
+  offerIds: number[];           // augment ids per offer slot, 0 = empty slot (3 slots)
+  offers: (ScoredAugment | null)[]; // one entry per slot; null = empty slot
+  offersChosen: boolean;        // true when the player marked an offer pick (offers cleared / locked)
+  ranked: ScoredAugment[];      // best picks overall for the current context
+  build: AdviceLine[];
+  counters: AdviceLine[];
+  poolSize: number;
+  note?: string;                // e.g. "Waiting for the live client…"
+}
+
 export interface UpdatePayload {
   state: TeamState;
   analysis: Analysis | null;
@@ -200,4 +288,8 @@ export interface UpdatePayload {
   /** true while showing the final champion select of a game that is already running (actions disabled) */
   frozen: boolean;
   calibrating: boolean;
+  /** ARAM: Mayhem advisor (null outside ARAM) */
+  mayhem: MayhemPayload | null;
+  /** screen-reading state for Mayhem (for the UI chips) */
+  augmentScreen: { status: string; note?: string } | null;
 }
