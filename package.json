@@ -79,6 +79,6 @@
     ]
   },
   "dependencies": {
-    "koffi": "^3.3.6"
+    "koffi": "^3.5.1"
   }
 }
